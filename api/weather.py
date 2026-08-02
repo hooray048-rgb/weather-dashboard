@@ -33,6 +33,7 @@ def _do_refresh(service_key, day):
 
 
 def get_cached_results(service_key, day):
+    """(결과 리스트, 준비 완료 여부) 튜플을 반환한다."""
     cache = _caches[day]
     now = datetime.now()
     is_fresh = (
@@ -41,17 +42,17 @@ def get_cached_results(service_key, day):
         and (now - cache["timestamp"]).total_seconds() < CACHE_TTL_SECONDS
     )
     if is_fresh:
-        return cache["data"]
+        return cache["data"], True
 
-    # 캐시가 없으면 동기 대기, 있지만 만료됐으면 백그라운드 갱신
+    # 캐시가 없거나(콜드 스타트 직후) 만료됐으면 백그라운드로만 갱신하고 즉시 응답
+    # (동기 대기는 Render 프록시 타임아웃(~30초)을 넘겨 빈 응답을 유발할 수 있음)
+    if not cache["refreshing"]:
+        cache["refreshing"] = True
+        threading.Thread(target=_do_refresh, args=(service_key, day), daemon=True).start()
+
     if cache["data"] is None:
-        _do_refresh(service_key, day)
-        return cache["data"] or []
-    else:
-        if not cache["refreshing"]:
-            cache["refreshing"] = True
-            threading.Thread(target=_do_refresh, args=(service_key, day), daemon=True).start()
-        return cache["data"]
+        return [], False
+    return cache["data"], True
 
 def format_weather_response(raw_data, location_info):
     """API 응답 데이터를 프론트엔드 형식으로 변환"""
@@ -111,7 +112,7 @@ def get_all_weather():
         }), 500
 
     try:
-        results = get_cached_results(service_key, day)
+        results, is_ready = get_cached_results(service_key, day)
 
         # 각 결과를 프론트엔드 형식으로 변환
         formatted_results = []
@@ -126,6 +127,7 @@ def get_all_weather():
 
         return jsonify({
             "success": True,
+            "status": "ready" if is_ready else "loading",
             "data": formatted_results,
             "count": len(formatted_results)
         }), 200
