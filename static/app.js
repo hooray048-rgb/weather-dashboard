@@ -17,9 +17,11 @@ const TEAMS = [
 // API 호출 함수
 async function fetchWeatherData(url) {
     const loading = document.getElementById('loadingSpinner');
+    const loadingText = document.getElementById('loadingText');
     const error = document.getElementById('errorMessage');
     const container = document.getElementById('weatherContainer');
 
+    if (loadingText) loadingText.textContent = '데이터를 불러오는 중...';
     loading.style.display = 'block';
     error.classList.remove('show');
     container.innerHTML = '';
@@ -42,14 +44,31 @@ async function fetchWeatherData(url) {
     }
 }
 
+// 서버가 아직 데이터를 수집 중일 때 재조회할 간격/최대 횟수
+const POLL_INTERVAL_MS = 3000;
+const MAX_POLL_ATTEMPTS = 10;
+
 // 모든 날씨 데이터 로드
-async function loadAllWeather() {
+async function loadAllWeather(attempt = 0) {
     const data = await fetchWeatherData(`/api/weather/all?day=${currentDay}`);
 
-    if (data && data.success) {
-        allWeatherData = data.data;
-        displayWeatherCards(allWeatherData);
+    if (!data || !data.success) {
+        return;
     }
+
+    if (data.status === 'loading') {
+        if (attempt >= MAX_POLL_ATTEMPTS) {
+            showError('데이터 수집이 지연되고 있습니다. 잠시 후 다시 시도해주세요.');
+            return;
+        }
+        const loadingText = document.getElementById('loadingText');
+        if (loadingText) loadingText.textContent = '기상 데이터를 수집하고 있습니다. 잠시만 기다려주세요...';
+        setTimeout(() => loadAllWeather(attempt + 1), POLL_INTERVAL_MS);
+        return;
+    }
+
+    allWeatherData = data.data;
+    displayWeatherCards(allWeatherData);
 }
 
 // 특정 거점 검색
