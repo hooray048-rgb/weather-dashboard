@@ -1,46 +1,57 @@
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 import asyncio
 import threading
-from Test import run_all_locations_async, locations
+from Test import run_all_locations_async, process_location, locations
 from config import WeatherConfig
 from datetime import datetime
 
 weather_bp = Blueprint('weather', __name__, url_prefix='/api/weather')
 
-_cache = {"data": None, "timestamp": None, "refreshing": False}
+DAY_CONFIG = {
+    "today": {"days_ahead": 0, "day_label": "오늘"},
+    "tomorrow": {"days_ahead": 1, "day_label": "내일"},
+}
+
+_caches = {
+    "today": {"data": None, "timestamp": None, "refreshing": False},
+    "tomorrow": {"data": None, "timestamp": None, "refreshing": False},
+}
 CACHE_TTL_SECONDS = 300  # 5분
 
 
-def _do_refresh(service_key):
+def _do_refresh(service_key, day):
+    cache = _caches[day]
+    cfg = DAY_CONFIG[day]
     try:
-        results = asyncio.run(run_all_locations_async(service_key, locations))
+        results = asyncio.run(run_all_locations_async(service_key, locations, cfg["days_ahead"], cfg["day_label"]))
         success_count = sum(1 for r in results if r.get("status") != "오류")
         if success_count >= len(results) // 2:
-            _cache["data"] = results
-            _cache["timestamp"] = datetime.now()
+            cache["data"] = results
+            cache["timestamp"] = datetime.now()
     finally:
-        _cache["refreshing"] = False
+        cache["refreshing"] = False
 
 
-def get_cached_results(service_key):
+def get_cached_results(service_key, day):
+    cache = _caches[day]
     now = datetime.now()
     is_fresh = (
-        _cache["data"] is not None
-        and _cache["timestamp"] is not None
-        and (now - _cache["timestamp"]).total_seconds() < CACHE_TTL_SECONDS
+        cache["data"] is not None
+        and cache["timestamp"] is not None
+        and (now - cache["timestamp"]).total_seconds() < CACHE_TTL_SECONDS
     )
     if is_fresh:
-        return _cache["data"]
+        return cache["data"]
 
     # 캐시가 없으면 동기 대기, 있지만 만료됐으면 백그라운드 갱신
-    if _cache["data"] is None:
-        _do_refresh(service_key)
-        return _cache["data"] or []
+    if cache["data"] is None:
+        _do_refresh(service_key, day)
+        return cache["data"] or []
     else:
-        if not _cache["refreshing"]:
-            _cache["refreshing"] = True
-            threading.Thread(target=_do_refresh, args=(service_key,), daemon=True).start()
-        return _cache["data"]
+        if not cache["refreshing"]:
+            cache["refreshing"] = True
+            threading.Thread(target=_do_refresh, args=(service_key, day), daemon=True).start()
+        return cache["data"]
 
 def format_weather_response(raw_data, location_info):
     """API 응답 데이터를 프론트엔드 형식으로 변환"""
@@ -87,6 +98,12 @@ def format_weather_response(raw_data, location_info):
 def get_all_weather():
     """모든 물류 거점의 날씨 정보 조회"""
     service_key = WeatherConfig.SERVICE_KEY
+    day = request.args.get('day', 'tomorrow')
+
+    if day not in DAY_CONFIG:
+        return jsonify({
+            "error": "'day' 파라미터는 'today' 또는 'tomorrow'만 가능합니다."
+        }), 400
 
     if not service_key:
         return jsonify({
@@ -94,7 +111,7 @@ def get_all_weather():
         }), 500
 
     try:
-        results = get_cached_results(service_key)
+        results = get_cached_results(service_key, day)
 
         # 각 결과를 프론트엔드 형식으로 변환
         formatted_results = []
@@ -122,6 +139,12 @@ def get_all_weather():
 def get_location_weather(location_name):
     """특정 거점의 날씨 정보 조회"""
     service_key = WeatherConfig.SERVICE_KEY
+    day = request.args.get('day', 'tomorrow')
+
+    if day not in DAY_CONFIG:
+        return jsonify({
+            "error": "'day' 파라미터는 'today' 또는 'tomorrow'만 가능합니다."
+        }), 400
 
     if not service_key:
         return jsonify({
@@ -137,15 +160,14 @@ def get_location_weather(location_name):
         }), 404
 
     try:
-        from Test import process_location
-        import asyncio
+        cfg = DAY_CONFIG[day]
 
         async def get_single_location():
             from asyncio import Semaphore
             semaphore = Semaphore(1)
             import httpx
             async with httpx.AsyncClient() as client:
-                result = await process_location(client, semaphore, location, service_key)
+                result = await process_location(client, semaphore, location, service_key, cfg["days_ahead"], cfg["day_label"])
             return result
 
         raw_result = asyncio.run(get_single_location())

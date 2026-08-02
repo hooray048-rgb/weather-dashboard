@@ -85,7 +85,8 @@ def get_base_time():
     # 자정 이전이면 전날 2300 사용
     return "2300"
 
-async def get_tomorrow_forecast_async(client, service_key, lat, lon):
+async def get_forecast_async(client, service_key, lat, lon, days_ahead=1):
+    """days_ahead=0이면 오늘, 1이면 내일 예보 데이터 반환"""
     nx, ny = convert_to_grid(lat, lon)
     now = datetime.now()
     base_time = get_base_time()
@@ -94,7 +95,7 @@ async def get_tomorrow_forecast_async(client, service_key, lat, lon):
         base_date = (now - timedelta(days=1)).strftime('%Y%m%d')
     else:
         base_date = now.strftime('%Y%m%d')
-    tomorrow = (now + timedelta(days=1)).strftime('%Y%m%d')
+    target_date = (now + timedelta(days=days_ahead)).strftime('%Y%m%d')
 
     url = "http://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getVilageFcst"
     params = {
@@ -116,8 +117,8 @@ async def get_tomorrow_forecast_async(client, service_key, lat, lon):
             result_msg = res_json.get('response', {}).get('header', {}).get('resultMsg', '알 수 없는 오류')
             raise ValueError(f"API 오류 [{result_code}]: {result_msg}")
         items = res_json['response']['body']['items']['item']
-        tomorrow_data = [item for item in items if item['fcstDate'] == tomorrow]
-        return tomorrow_data
+        target_data = [item for item in items if item['fcstDate'] == target_date]
+        return target_data
     except Exception as e:
         print(f"예보 데이터 수집 오류 ({nx}, {ny}): {e}")
         raise
@@ -141,7 +142,7 @@ def parse_pcp(raw_val):
         return 0.0
 
 
-def analyze_tomorrow_safety(forecast_items):
+def analyze_safety(forecast_items, day_label='내일'):
     has_rain = False
     has_snow = False
     max_temp = -99.0
@@ -203,10 +204,10 @@ def analyze_tomorrow_safety(forecast_items):
     status = "정상"
     
     if has_snow:
-        alerts.append("❄️ [폭설 대비] 내일 눈 예보가 있습니다. 제설 도구를 점검하세요.")
+        alerts.append(f"❄️ [폭설 대비] {day_label} 눈 예보가 있습니다. 제설 도구를 점검하세요.")
         status = "주의"
     elif has_rain:
-        alerts.append("☔ [우천 대비] 내일 비 예보가 있습니다. 침수 피해에 주의하세요.")
+        alerts.append(f"☔ [우천 대비] {day_label} 비 예보가 있습니다. 침수 피해에 주의하세요.")
         status = "주의"
     
     if is_black_ice_risk:
@@ -225,7 +226,7 @@ def analyze_tomorrow_safety(forecast_items):
             status = "주의"
     elif current_month >= 11 or current_month <= 3:
         if min_temp <= -12 or min_perceived <= -15:
-            alerts.append(f"🥶 [한파 대비] 내일 최저 {min_temp}도(체감 {min_perceived:.1f}도)의 강추위!")
+            alerts.append(f"🥶 [한파 대비] {day_label} 최저 {min_temp}도(체감 {min_perceived:.1f}도)의 강추위!")
             status = "주의"
 
     total_precipitation = round(sum(t.get('PCP', 0) for t in time_data.values()), 1)
@@ -285,14 +286,14 @@ def send_email_report(report_data, sender_email, app_password, receiver_email):
     except Exception as e:
         print(f"\n❌ 이메일 발송 실패: {e}")
 
-async def process_location(client, semaphore, loc, service_key):
+async def process_location(client, semaphore, loc, service_key, days_ahead=1, day_label='내일'):
     async with semaphore:
         await asyncio.sleep(0.3)
         print(f"📍 {loc['name']} 분석 중...")
         try:
-            forecast = await get_tomorrow_forecast_async(client, service_key, loc['lat'], loc['lon'])
+            forecast = await get_forecast_async(client, service_key, loc['lat'], loc['lon'], days_ahead)
             if forecast:
-                analysis = analyze_tomorrow_safety(forecast)
+                analysis = analyze_safety(forecast, day_label)
                 analysis["name"] = loc['name']
                 return analysis
             else:
@@ -312,10 +313,10 @@ async def process_location(client, semaphore, loc, service_key):
                 "alerts": [f"데이터 수집 실패: {str(e)}"]
             }
 
-async def run_all_locations_async(service_key, locations):
+async def run_all_locations_async(service_key, locations, days_ahead=1, day_label='내일'):
     semaphore = asyncio.Semaphore(3)
     async with httpx.AsyncClient() as client:
-        tasks = [process_location(client, semaphore, loc, service_key) for loc in locations]
+        tasks = [process_location(client, semaphore, loc, service_key, days_ahead, day_label) for loc in locations]
         results = await asyncio.gather(*tasks)
     return results
 

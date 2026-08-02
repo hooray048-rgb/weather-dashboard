@@ -1,4 +1,10 @@
 let allWeatherData = [];
+let currentDay = 'today';
+
+const DAY_SUBTITLES = {
+    today: '오늘 날씨 예보 기반 거점별 안전 현황',
+    tomorrow: '내일 날씨 예보 기반 거점별 안전 현황',
+};
 
 const TEAMS = [
     { name: '수도권서부팀', locations: ['파주 물류', '부천 물류', '남양주 물류', '인천 물류'] },
@@ -38,7 +44,7 @@ async function fetchWeatherData(url) {
 
 // 모든 날씨 데이터 로드
 async function loadAllWeather() {
-    const data = await fetchWeatherData('/api/weather/all');
+    const data = await fetchWeatherData(`/api/weather/all?day=${currentDay}`);
 
     if (data && data.success) {
         allWeatherData = data.data;
@@ -56,11 +62,27 @@ async function searchLocation() {
         return;
     }
 
-    const data = await fetchWeatherData(`/api/weather/${encodeURIComponent(locationName)}`);
+    const data = await fetchWeatherData(`/api/weather/${encodeURIComponent(locationName)}?day=${currentDay}`);
 
     if (data && data.success) {
         displayWeatherCards([data.data]);
     }
+}
+
+// 오늘/내일 탭 전환
+function switchDay(day) {
+    if (day === currentDay) return;
+    currentDay = day;
+
+    document.querySelectorAll('.day-tab').forEach(tab => {
+        tab.classList.toggle('active', tab.dataset.day === day);
+    });
+    document.getElementById('subtitleText').textContent = DAY_SUBTITLES[day];
+    document.getElementById('searchInput').value = '';
+    document.getElementById('filterClear').checked = false;
+    document.getElementById('filterRain').checked = false;
+
+    loadAllWeather();
 }
 
 // 엔터키로 검색
@@ -123,7 +145,6 @@ function createWeatherCard(item) {
     const windSpeed = weather.wind_speed;
     const rawData = item.raw_data || {};
 
-    const avgTemp = weather.temperature !== 'N/A' ? weather.temperature : null;
     const maxTemp = rawData.max_temp != null ? rawData.max_temp : null;
     const minTemp = rawData.min_temp != null ? rawData.min_temp : null;
     const maxPerceived = rawData.max_perceived != null ? rawData.max_perceived : null;
@@ -132,10 +153,8 @@ function createWeatherCard(item) {
     const statusClass = getStatusClass(condition);
     const statusText = getStatusText(condition);
 
-    const displayTemp = avgTemp != null ? avgTemp : (maxTemp != null ? maxTemp : 'N/A');
-    const tempRangeHtml = (maxTemp != null && minTemp != null)
-        ? `<div class="temp-range">최고 ${maxTemp}° / 최저 ${minTemp}°</div>`
-        : '';
+    const maxTempDisplay = maxTemp != null ? maxTemp : 'N/A';
+    const minTempDisplay = minTemp != null ? minTemp : 'N/A';
 
     let perceivedHtml = '';
     if (maxPerceived != null) {
@@ -177,12 +196,16 @@ function createWeatherCard(item) {
             </div>
 
             <div class="temp-section">
-                <div class="temperature">${displayTemp}<span style="font-size:1.1rem;font-weight:500;color:#94A8BC;">°</span></div>
-                <div class="temp-detail">
-                    ${tempRangeHtml}
-                    <div class="weather-condition">${condition}</div>
+                <div class="temp-block">
+                    <span class="temp-label">최고</span>
+                    <span class="temp-value temp-max">${maxTempDisplay}<span class="temp-deg">°</span></span>
+                </div>
+                <div class="temp-block">
+                    <span class="temp-label">최저</span>
+                    <span class="temp-value temp-min">${minTempDisplay}<span class="temp-deg">°</span></span>
                 </div>
             </div>
+            <div class="weather-condition">${condition}</div>
 
             <div class="weather-info">
                 <div class="weather-info-row">
