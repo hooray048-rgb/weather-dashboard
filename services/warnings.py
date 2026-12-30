@@ -1,0 +1,175 @@
+"""National warning feed. District links are candidates, never an all-clear."""
+import csv
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+import threading
+import time
+
+import httpx
+
+from services.kma_client import Failure, KST
+from services.weather_service import now_kst, service
+
+BASE = 'https://apis.data.go.kr/1360000/WthrWrnInfoService/'
+STATUS, CODES, PRE = 'getPwnStatus', 'getPwnCd', 'getWthrPwn'
+TYPES = dict(zip('1 2 3 4 5 6 7 8 9 12 13'.split(),
+                 '강풍 호우 한파 건조 폭풍해일 풍랑 태풍 대설 황사 폭염 열대야'.split()))
+LEVELS = {'0':'주의보', '1':'경보', '2':'중대경보'}
+DATA = Path(__file__).resolve().parents[1] / 'data'
+with (DATA/'warning_zones.csv').open(encoding='utf8') as f:
+    ZONES = {r['code']:r for r in csv.DictReader(f)}
+LINKS = {}
+with (DATA/'warning_links.csv').open(encoding='utf8') as f:
+    for row in csv.DictReader(f):
+        LINKS.setdefault(row['zone'], []).append(row['district'])
+
+
+def stamp(value):
+    return datetime.strptime(str(value), '%Y%m%d%H%M').replace(tzinfo=KST)
+
+
+def fetch(client, key, product, now):
+    params = dict(serviceKey=key, dataType='JSON', numOfRows=1000)
+    if product == PRE:
+        params['stnId'] = 108
+    if product != STATUS:
+        params.update(fromTmFc=(now-timedelta(days=6)).strftime('%Y%m%d'), toTmFc=now.strftime('%Y%m%d'))
+    result = []
+    for page in range(1, 11):
+        service.budget.reserve(product)
+        response = client.get(BASE+product, params=dict(params, pageNo=page))
+        payload = response.json().get('response', {})
+        code = str(payload.get('header', {}).get('resultCode'))
+        if code == '03' and page == 1 and response.is_success:
+            return []
+        if code not in ('00','0') or not response.is_success:
+            raise Failure('upstream')
+        body = payload['body']
+        total = int(body['totalCount'])
+        if not total and page == 1:
+            return []
+        items = body['items']['item']
+        if isinstance(items, dict):
+            items = [items]
+        if not items or not isinstance(items, list) or not all(isinstance(i,dict) for i in items):
+            raise Failure('invalid')
+        result.extend(items)
+        if len(result) == total:
+            return result
+        if len(result) > total:
+            break
+    raise Failure('incomplete')
+
+
+def events(rows, now):
+    active, history = {}, []
+    for r in sorted(rows, key=lambda x: (stamp(x['tmFc']), int(x.get('tmSeq') or 0))):
+        zone, kind, cmd = str(r['areaCode']), str(r['warnVar']), str(r['command'])
+        issued = stamp(r['tmFc'])
+        if str(r.get('cancel',0)) == '1' or issued > now:
+            continue
+        key = zone, kind
+        info = ZONES.get(zone)
+        if not info or kind not in TYPES or cmd not in ('1','2','3','6','7','8'):
+            raise Failure('unknown_event')
+        if not stamp(info['start']) <= now < stamp(info['end']):
+            continue
+        release = cmd in ('2','8')
+        effective = r.get('endTime' if release else 'startTime')
+        if not effective and cmd in ('1','7','2','8'):
+            raise Failure('missing_time')
+        start = stamp(effective) if effective else issued
+        record = dict(area=info['name'], zone=zone, kind=TYPES[kind], issued=issued.isoformat(),
+                      effective=start.isoformat(), command=cmd, codes=LINKS.get(zone, []))
+        history.append(record)
+        if start > now:
+            continue
+        if release:
+            active.pop(key, None)
+            continue
+        level = str(r.get('warnStress', ''))
+        if level not in LEVELS:
+            raise Failure('unknown_level')
+        if cmd in ('3','6') and not effective and key not in active:
+            continue
+        active[key] = dict(record, level=int(level), title=TYPES[kind]+LEVELS[level])
+    return list(active.values()), history[::-1]
+
+
+def latest(rows, now):
+    return max((r for r in rows if stamp(r['tmFc']) <= now),
+               key=lambda r:(stamp(r['tmFc']),int(r.get('tmSeq') or 0)), default={})
+
+
+def mentions(line, area):
+    return bool(re.search(r'(?<![가-힣])'+re.escape(area)+r'(?![가-힣])', line))
+
+
+def preliminary_hits(bulletin, now):
+    hits = []
+    kind = None
+    for line in bulletin.splitlines():
+        if '예비특보' in line:
+            kind = next((name for name in TYPES.values() if name in line), None)
+        if not kind or ':' not in line or '해제' in line or '취소' in line:
+            continue
+        timing, areas = line.split(':', 1)
+        for zone, codes in LINKS.items():
+            info = ZONES[zone]
+            area = info['name']
+            if area == '광주' or not mentions(areas, area):
+                continue
+            if stamp(info['start']) <= now < stamp(info['end']):
+                hits.append(dict(area=area, zone=zone, codes=codes, level=-1,
+                                 title=kind+' 예비특보', expected=timing.strip()))
+    return hits
+
+
+def assemble(feeds, now):
+    status = latest(feeds.get(STATUS, []), now)
+    pre = latest(feeds.get(PRE, []), now)
+    text = str(status.get('t6') or '').strip()
+    valid = bool(text and status.get('tmEf') and now-timedelta(days=7) <= stamp(status['tmEf']) <= now)
+    active, history = events(feeds.get(CODES, []), now)
+    # Only highlight matching official text and effective coded events.
+    hits = [a for a in active if valid and any(
+        mentions(line,a['area']) and a['title'] in line and '해제' not in line
+        for line in text.splitlines())]
+    if valid and CODES in feeds:
+        hits.extend(preliminary_hits(status.get('t7') or '',now))
+    return dict(checked=now.isoformat(), issued=status.get('tmFc'), effective=status.get('tmEf'),
+                bulletin=text, preliminary=status.get('t7') or '',
+                preview=pre.get('pwn') or '', previewAt=pre.get('tmFc'),
+                history=history[:50], alerts=hits, available=valid and CODES in feeds,
+                missing=[p for p in (STATUS,CODES,PRE) if p not in feeds],
+                unmatched=len(active)-sum(h["level"] >= 0 for h in hits))
+
+
+_lock = threading.Lock()
+_cache = None
+_expiry = 0
+
+
+def read_warnings(key):
+    global _cache, _expiry
+    if not key:
+        raise Failure('configuration')
+    with _lock:
+        if time.monotonic() < _expiry:
+            return _cache
+        now = now_kst()
+        feeds = {}
+        with httpx.Client(timeout=5, follow_redirects=False) as client:
+            for product in (STATUS,CODES,PRE):
+                try:
+                    feeds[product] = fetch(client,key,product,now)
+                except (httpx.HTTPError, Failure, ValueError, KeyError, TypeError, AttributeError):
+                    continue
+        try:
+            result = assemble(feeds,now)
+        except (Failure, ValueError, KeyError, TypeError):
+            feeds.pop(CODES,None)
+            result = assemble(feeds,now)
+        _cache, _expiry = result, time.monotonic()+300
+        return result

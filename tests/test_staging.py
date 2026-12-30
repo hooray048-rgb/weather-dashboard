@@ -1,0 +1,31 @@
+import os
+import secrets
+import unittest
+from unittest.mock import patch
+
+from staging import app
+
+
+class StagingTests(unittest.TestCase):
+    def setUp(self):
+        self.client = app.test_client()
+        self.auth = ('tester', secrets.token_hex(18))
+        env = patch.dict(os.environ, STAGING_PASSWORD=self.auth[1])
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_access(self):
+        self.assertEqual(self.client.get('/health').status_code,200)
+        for route in ('/','/static/map.html','/api/partners','/api/warnings'):
+            self.assertEqual(self.client.get(route).status_code,401)
+        self.assertEqual(self.client.post('/api/region-weather',json=['11110']).status_code,401)
+        del os.environ['STAGING_PASSWORD']
+        self.assertEqual(self.client.get('/',auth=self.auth).status_code,503)
+
+    def test_isolation(self):
+        for route in ('/api/weather/all','/static/app.js','/static/geo/../app.js'):
+            self.assertEqual(self.client.get(route,auth=self.auth).status_code,404)
+        response = self.client.get('/static/map.html',auth=self.auth)
+        self.assertIn('운영 사용 금지',response.text)
+        self.assertTrue(response.cache_control.no_store)
+        self.assertEqual(len(self.client.get('/api/partners',auth=self.auth).json),2)
