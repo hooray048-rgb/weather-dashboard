@@ -43,3 +43,21 @@ class ShortCycleTests(unittest.IsolatedAsyncioTestCase):
         validate_origin(dict(ROW,baseTime=10),SHORT,GRID,cycle(SHORT,now),now)
         with self.assertRaises(Failure):
             validate_origin(dict(ROW,baseTime='0030'),SHORT,GRID,cycle(SHORT,now),now+timedelta(hours=1))
+
+    async def test_lightning_first_page_does_not_discard_forecast(self):
+        def reply(req):
+            rows = [[dict(ROW,category='LGT',baseTime='1300')],
+                    [dict(ROW,baseTime='1300'),dict(ROW,category='SKY',baseTime='1330'),
+                     dict(ROW,category='REH',baseTime='1230')]]
+            return httpx.Response(200,json={'response':{'header':{'resultCode':'00'},
+                'body':{'totalCount':4,'items':{'item':rows[int(req.url.params['pageNo'])-1]}}}})
+        service = WeatherService(Mock())
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            snap = await service.get(client,'mock',SHORT,GRID,BASE.replace(hour=14,minute=35))
+        self.assertIsNone(snap.error)
+        self.assertEqual([r['category'] for r in snap.rows()],['T1H','SKY'])
+
+    def test_hourly_horizon_and_lightning_grid(self):
+        self.assertFalse(validate_origin(dict(ROW,baseTime='1300',fcstTime='2000'),SHORT,GRID,BASE,NOW))
+        with self.assertRaisesRegex(Failure,'wrong_grid'):
+            validate_origin(dict(ROW,baseTime='1300',category='LGT',ny=130),SHORT,GRID,BASE,NOW)

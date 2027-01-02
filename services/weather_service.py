@@ -214,6 +214,12 @@ def combine(results, now):
                 continue
             hour[cat] = dict(value=value, source=product)
     metadata = {product: snap.metadata() for product, snap in results.items()}
+    # Keep the request cycle for caching and expose actual returned times separately.
+    bases = sorted({str(r["baseDate"]) + str(r["baseTime"]).zfill(4)
+                    for r in results[SHORT].rows()})
+    if bases:
+        metadata[SHORT]["response_times"] = [
+            datetime.strptime(t,"%Y%m%d%H%M").replace(tzinfo=KST).isoformat() for t in bases]
     for product, info in metadata.items():
         if info["status"] != "fresh":
             continue

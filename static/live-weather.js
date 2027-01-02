@@ -27,7 +27,8 @@ function sourceSummary(data, full = false) {
     return Object.entries(data.sources).map(([key,s]) => {
         const state = (states[s.status] || '확인 필요') + (s.error ? ' ['+s.error+']' : '');
         if (!full) return s.status === 'fresh' ? '' : labels[key]+' '+state;
-        return labels[key]+' '+state+' (기준 '+time(s.issued_at)+' / 갱신 '+time(s.fetched_at)+')';
+        const basis = s.response_times?.length ? s.response_times.map(time).join(', ') : time(s.issued_at);
+        return labels[key]+' '+state+' (기준 '+basis+' / 갱신 '+time(s.fetched_at)+')';
     }).filter(Boolean).join(' · ') || '정상';
 }
 if (typeof module !== 'undefined') module.exports = {forecastKey, reading, measure, sourceSummary};

@@ -76,16 +76,27 @@ def validate_origin(row, product, grid, base, now):
         issued = datetime.strptime(date + hour, "%Y%m%d%H%M").replace(tzinfo=KST)
     except ValueError:
         raise Failure("invalid_base_time") from None
+    if product == SHORT and row.get('category') == 'LGT':
+        # Lightning is not used in the dashboard. Still validate the grid above.
+        return False
     if issued == base:
-        return
+        return True
     if product != SHORT:
         raise Failure("wrong_cycle")
+    # A same-hour HH00 record is usable only within its own forecast horizon.
+    if issued == base - timedelta(minutes=30):
+        try:
+            forecast = datetime.strptime(str(row["fcstDate"]) + str(row["fcstTime"]).zfill(4),
+                                         "%Y%m%d%H%M").replace(tzinfo=KST)
+        except (KeyError, ValueError):
+            raise Failure("invalid_items") from None
+        return forecast.minute == 0 and base < forecast <= issued + timedelta(hours=6)
     # The guide identifies only temperature, humidity and wind as ten-minute updates.
     field = row.get("category")
     if (isinstance(field, str) and field in UPDATED_FIELDS
             and base < issued < base + timedelta(hours=1)
             and issued <= now and issued.minute % 10 == 0):
-        return
+        return True
     # Only normalized timestamps and known field codes may reach the UI.
     name = field if isinstance(field, str) and field in UPDATED_FIELDS | {"SKY","PTY","LGT","RN1","POP"} else "other"
     raise Failure(f"wrong_cycle:{name}:{issued:%m%d-%H%M}")
@@ -96,6 +107,8 @@ async def request(client, key, product, grid, base, reserve, *, now=None):
         raise Failure("configuration")
     date, hour = base.strftime("%Y%m%d"), base.strftime("%H%M")
     data = []
+    received = 0
+    rejected = None
     for page in range(1, 6):
         params = dict(serviceKey=key, pageNo=page, numOfRows=1000, dataType="JSON",
                       base_date=date, base_time=hour, nx=grid[0], ny=grid[1])
@@ -114,10 +127,18 @@ async def request(client, key, product, grid, base, reserve, *, now=None):
                     raise
             await asyncio.sleep(0.5)
         for row in rows:
-            validate_origin(row, product, grid, base, now or datetime.now(KST))
-        data.extend(rows)
-        if len(data) == total:
+            try:
+                if validate_origin(row, product, grid, base, now or datetime.now(KST)):
+                    data.append(row)
+            except Failure as exc:
+                if product != SHORT or not exc.code.startswith("wrong_cycle:"):
+                    raise
+                rejected = exc
+        received += len(rows)
+        if received == total:
+            if not data:
+                raise rejected or Failure("missing")
             return data
-        if len(data) > total:
+        if received > total:
             break
     raise Failure("incomplete_pages")
