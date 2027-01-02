@@ -307,6 +307,10 @@ async function initialize() {
                 time_limit:'조회 시간 초과'};
             byId('checks').textContent = Object.entries(data.checks || {}).map(([k,v]) =>
                 titles[k]+' '+(notes[v] || '오류 '+v)).join(' · ');
+            if (data.countNotes?.length) {
+                const notes = data.countNotes.map(n => n.day.slice(4)+' '+n.reported+'/'+n.received+'/'+n.unique);
+                byId('checks').textContent += ' · 구역코드 건수 차이 (표기/수신/중복 제외) '+notes.join(', ');
+            }
             const commands = {1:'발표',2:'해제',3:'연장',6:'정정',7:'변경발표',8:'변경해제'};
             content.replaceChildren(text('strong','발표 '+stamp(data.issued)+' · 기준 '+stamp(data.effective)),
                 text('p',data.bulletin || '특보 현황 미수신'),

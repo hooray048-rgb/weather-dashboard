@@ -45,3 +45,29 @@ class Pages(TestCase):
 
     def test_empty(self):
         self.assertEqual(self.run_fetch('empty'),[])
+
+    def test_excess_rows_preserve_release(self):
+        base = dict(tmFc='202701021000',tmSeq=1,areaCode='L1100400',warnVar=8,
+                    warnStress=1,command=1,startTime='202701021000')
+        end = dict(base,tmFc='202701021200',tmSeq=2,command=2,endTime='202701021200')
+        for terminal in ('03','00'):
+            def respond(req):
+                page = int(req.url.params['pageNo'])
+                code = '00' if page == 1 else terminal
+                body = dict(pageNo=page,totalCount=1,items={'item':[base,base,end]} if page==1 else '')
+                return httpx.Response(200,json={'response':{'header':{'resultCode':code},'body':body}})
+            notes = []
+            with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+                rows = w._pages(client,'mock',w.CODES,self.now,iter(range(2)),'20270102',notes=notes)
+            self.assertEqual(rows,[base,end])
+            self.assertEqual(notes,[dict(day='20270102',reported=1,received=3,unique=2)])
+            self.assertEqual(w.events(rows,self.now)[0],[])
+
+    def test_excess_without_end_never_accepted(self):
+        def respond(req):
+            body = dict(totalCount=1,items={'item':[{'tmSeq':1},{'tmSeq':2}]})
+            return httpx.Response(200,json={'response':{'header':{'resultCode':'00'},'body':body}})
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            for limit,reason in [(1,'page_limit'),(2,'repeat_page')]:
+                with self.assertRaisesRegex(w.Failure,reason):
+                    w._pages(client,'mock',w.CODES,self.now,iter(range(limit)),'20270102')

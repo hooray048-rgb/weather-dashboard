@@ -1,5 +1,6 @@
 """National warning feed. District links are candidates, never an all-clear."""
 import csv
+import json
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -33,11 +34,13 @@ def stamp(value):
 _closed_days = {}
 
 
-def fetch(client, key, product, now):
+def fetch(client, key, product, now, diagnostics=None):
     if product != CODES:
         return _pages(client, key, product, now, iter(range(10)))
     # Bound each five-minute refresh to 30 requests (8640/day before restarts).
     remaining = iter(range(30))
+    if diagnostics is None:
+        diagnostics = []
     days = [(now-timedelta(days=i)).strftime('%Y%m%d') for i in range(7)]
     for date in list(_closed_days):
         if date not in days or _closed_days[date][0] <= time.monotonic():
@@ -46,18 +49,20 @@ def fetch(client, key, product, now):
     deadline = time.monotonic()+30
     for date in days:
         if date in _closed_days:
-            rows = _closed_days[date][1]
+            _, rows, notes = _closed_days[date]
         else:
-            rows = _pages(client, key, product, now, remaining, date, deadline)
+            notes = []
+            rows = _pages(client, key, product, now, remaining, date, deadline, notes)
             if any(str(r.get('tmFc',''))[:8] != date for r in rows):
                 raise Failure('wrong_day')
             if date != days[0]:
-                _closed_days[date] = (time.monotonic()+3600, rows)
+                _closed_days[date] = (time.monotonic()+3600, rows, notes)
+        diagnostics.extend(notes)
         result.extend(rows)
     return result
 
 
-def _pages(client, key, product, now, remaining, date=None, deadline=None):
+def _pages(client, key, product, now, remaining, date=None, deadline=None, notes=None):
     params = dict(serviceKey=key, dataType='JSON', numOfRows=1000)
     if product == PRE:
         params['stnId'] = 108
@@ -67,7 +72,15 @@ def _pages(client, key, product, now, remaining, date=None, deadline=None):
         params.update(fromTmFc=(now-timedelta(days=6)).strftime('%Y%m%d'), toTmFc=now.strftime('%Y%m%d'))
     result = []
     expected = None
-    previous = None
+    seen = set()
+    received = 0
+    overflow = False
+
+    def finish():
+        if notes is not None and received != expected:
+            notes.append(dict(day=date, reported=expected, received=received, unique=len(result)))
+        return result
+
     for page, _ in enumerate(remaining, 1):
         if deadline and time.monotonic() >= deadline:
             raise Failure('time_limit')
@@ -80,6 +93,8 @@ def _pages(client, key, product, now, remaining, date=None, deadline=None):
         payload = obj.get('response', {})
         header = obj.get('OpenAPI_ServiceResponse', {}).get('cmmMsgHeader', {})
         code = str(header.get('returnReasonCode') or payload.get('header', {}).get('resultCode'))
+        if overflow and code == '03' and response.is_success:
+            return finish()
         if code == '03' and page == 1 and response.is_success:
             return []
         if code not in ('00','0') or not response.is_success:
@@ -88,6 +103,12 @@ def _pages(client, key, product, now, remaining, date=None, deadline=None):
         total = int(body['totalCount'])
         if int(body.get('pageNo',page)) != page:
             raise Failure('wrong_page')
+        if total < 0:
+            raise Failure('invalid')
+        if overflow and total in (0, expected) and 'items' in body:
+            container = body['items']
+            if container in (None, '', {}, []) or (isinstance(container,dict) and container.get('item') in ([],None,'')):
+                return finish()
         if expected is not None and total != expected:
             raise Failure('count_changed')
         expected = total
@@ -98,14 +119,24 @@ def _pages(client, key, product, now, remaining, date=None, deadline=None):
             items = [items]
         if not items or not isinstance(items, list) or not all(isinstance(i,dict) for i in items):
             raise Failure('invalid')
-        if items == previous:
+        received += len(items)
+        before = len(result)
+        for item in items:
+            # Preserve all fields, including command, cancellation and station.
+            signature = json.dumps(item, sort_keys=True, ensure_ascii=False)
+            if signature not in seen:
+                seen.add(signature)
+                result.append(item)
+        if len(result) == before:
             raise Failure('repeat_page')
-        previous = items
-        result.extend(items)
-        if len(result) == total:
-            return result
-        if len(result) > total:
-            raise Failure('count_exceeded')
+        if received == total and (product != CODES or len(result) == total):
+            return finish()
+        if received >= total:
+            if product != CODES:
+                raise Failure('count_exceeded')
+            # Never truncate a release event at the advertised row count.
+            # Require a terminal empty page before accepting excess rows.
+            overflow = True
     raise Failure('page_limit')
 
 
@@ -206,11 +237,11 @@ def read_warnings(key):
         if time.monotonic() < _expiry:
             return _cache
         now = now_kst()
-        feeds, checks = {}, {}
+        feeds, checks, diagnostics = {}, {}, []
         with httpx.Client(timeout=5, follow_redirects=False) as client:
             for product in (STATUS,CODES,PRE):
                 try:
-                    feeds[product] = fetch(client,key,product,now)
+                    feeds[product] = fetch(client,key,product,now,diagnostics)
                     checks[product] = 'ok' if feeds[product] else 'empty'
                 except Failure as exc:
                     checks[product] = exc.code
@@ -226,5 +257,6 @@ def read_warnings(key):
                 checks[product] = exc.code if isinstance(exc, Failure) else 'format'
         result = assemble(feeds,now)
         result['checks'] = checks
+        result['countNotes'] = diagnostics
         _cache, _expiry = result, time.monotonic()+300
         return result
