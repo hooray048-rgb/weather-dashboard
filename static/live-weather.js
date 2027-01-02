@@ -25,7 +25,7 @@ function sourceSummary(data, full = false) {
     const states = {fresh:'정상',partial:'일부 누락',stale:'이전 회차',error:'수신 실패'};
     const time = s => s?.slice(5,16).replace('T',' ') || '—';
     return Object.entries(data.sources).map(([key,s]) => {
-        const state = states[s.status] || '확인 필요';
+        const state = (states[s.status] || '확인 필요') + (s.error ? ' ['+s.error+']' : '');
         if (!full) return s.status === 'fresh' ? '' : labels[key]+' '+state;
         return labels[key]+' '+state+' (기준 '+time(s.issued_at)+' / 갱신 '+time(s.fetched_at)+')';
     }).filter(Boolean).join(' · ') || '정상';

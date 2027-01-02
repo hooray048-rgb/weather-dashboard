@@ -57,7 +57,7 @@ def examples():
 def assets(name):
     if name == 'map.html':
         page = (STATIC/name).read_text(encoding='utf8')
-        return page.replace('<a href="/">← 물류센터 날씨</a>', '<strong>테스트 서버 · 가상 협력사 · 운영 사용 금지</strong>')
+        return page.replace('<html lang="ko">', '<html lang="ko" data-partners-first>').replace('<a href="/">← 물류센터 날씨</a>', '<strong>테스트 서버 · 가상 협력사 · 운영 사용 금지</strong>')
     if name not in ('map.css','region-map.js','live-weather.js') and not name.startswith(('vendor/leaflet/','geo/')):
         return 'Not found', 404
     if '..' in name.split('/'):

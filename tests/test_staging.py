@@ -27,5 +27,17 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(self.client.get(route,auth=self.auth).status_code,404)
         response = self.client.get('/static/map.html',auth=self.auth)
         self.assertIn('운영 사용 금지',response.text)
+        self.assertIn('data-partners-first',response.text)
         self.assertTrue(response.cache_control.no_store)
         self.assertEqual(len(self.client.get('/api/partners',auth=self.auth).json),2)
+
+    @patch('services.warnings._expiry',0)
+    @patch('services.warnings._cache',None)
+    @patch('api.warnings.WeatherConfig.SERVICE_KEY','mock')
+    @patch('services.warnings.fetch')
+    def test_diagnostics(self,fetch):
+        from services.warnings import Failure
+        fetch.side_effect = [[], Failure('10'), ValueError('sensitive')]
+        r = self.client.get('/api/warnings',auth=self.auth)
+        self.assertEqual(r.json['checks'],dict(getPwnStatus='empty',getPwnCd='10',getWthrPwn='format'))
+        self.assertNotIn('sensitive',r.text)

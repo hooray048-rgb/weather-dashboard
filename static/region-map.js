@@ -34,6 +34,7 @@ async function initialize() {
     for (const name of new Set(all.map(f => f.properties.province))) {
         province.add(new Option(name, name));
     }
+    const partnerFirst = document.documentElement.hasAttribute('data-partners-first');
     const toggle = byId('openPartners');
     const filters = byId('filters');
     const search = byId('partnerSearch');
@@ -44,8 +45,14 @@ async function initialize() {
 
     function applyScope() {
         const partner = partners.find(p => p.id === picker.value);
+        if (partnerFirst && partner) {
+            try { sessionStorage.setItem('lastExample', partner.id); } catch {}
+        }
         scope = partner ? new Set(partner.codes) : null;
         notice.textContent = partner ? partner.name + ' · 관할 ' + scope.size + '개 지역' : '전국 시·군·구';
+        const districts = all.filter(f => !scope || scope.has(f.properties.code));
+        province.replaceChildren(new Option(scope ? '관할 시도 전체' : '전국 시도',''));
+        for (const name of new Set(districts.map(f=>f.properties.province))) province.add(new Option(name,name));
         province.value = query.value = '';
         update();
     }
@@ -71,6 +78,7 @@ async function initialize() {
 
     toggle.onclick = async () => {
         if (!filters.hidden) return closePartners();
+        byId('reset').disabled = true;
         toggle.disabled = true;
         notice.textContent = '협력사 불러오는 중…';
         try {
@@ -88,9 +96,16 @@ async function initialize() {
             toggle.setAttribute('aria-expanded','true');
             toggle.textContent = '협력사 조회 닫기';
             filterPartners();
+            if (partnerFirst) {
+                let last;
+                try { last = sessionStorage.getItem('lastExample'); } catch {}
+                picker.value = partners.find(p=>p.id===last)?.id || partners[0].id;
+                applyScope();
+            }
         } catch {
             notice.textContent = '협력사 자료를 불러올 수 없습니다. 다시 시도해 주세요.';
         } finally {
+            byId('reset').disabled = false;
             toggle.disabled = false;
         }
     };
@@ -210,8 +225,9 @@ async function initialize() {
                 failed += codes.length;
             }
         }
+        const partial = [...records.values()].filter(d=>Object.values(d.sources).some(s=>s.status !== 'fresh')).length;
         progress.textContent = failed ? failed+'개 지역 수신 실패 · 잠시 후 새로고침해 주세요.' :
-            '조회 완료 · '+targets.length+'개 지역';
+            partial ? '일부 누락·지연 또는 오류 · '+partial+'개 지역' : '전체 자료 정상 · '+targets.length+'개 지역';
     }
     function showWeather(p) {
         focusRegion = p;
@@ -262,7 +278,8 @@ async function initialize() {
         if (!data?.available) return;
         const names = partners.filter(p=>p.codes.some(c=>byDistrict.has(c))).map(p=>p.name);
         if (!data.alerts.length || data.unmatched || data.alerts.some(h=>!h.codes.length)) impact.append(text('div','지역별 대조가 제한됩니다. 전국 원문을 확인하세요.'));
-        if (partners.length) impact.append(text('div','전국 영향 후보 협력사 · '+(names.join(', ') || '일치 자료 없음')));
+        if (scope) impact.append(text('div','선택 권역 영향 후보 · '+impacted.size+'개 지역'));
+        else if (partners.length) impact.append(text('div','전국 영향 후보 협력사 · '+(names.join(', ') || '일치 자료 없음')));
         if (impacted.size) impact.append(text('div','조회 범위 내 영향 후보 · '+[...impacted].join(', ')));
         for (const hit of data.alerts) {
             if (!hit.codes.some(c=>entries.has(c))) continue;
@@ -283,6 +300,10 @@ async function initialize() {
             const stamp = t => t ? String(t).replace(/^(....)(..)(..)(..)(..)$/, '$1-$2-$3 $4:$5') : '미확인';
             state.textContent = (data.available ? '전국 현황 수신' : '지역별 확인 불가') +
                 ' · 조회 '+data.checked.slice(5,16).replace('T',' ')+' KST'+(data.missing.length?' · 자료 수신 실패':'');
+            const titles = {getPwnStatus:'현황',getPwnCd:'구역코드',getWthrPwn:'예비특보'};
+            const notes = {ok:'수신',empty:'자료 없음',network:'연결 실패',format:'형식 오류'};
+            byId('checks').textContent = Object.entries(data.checks || {}).map(([k,v]) =>
+                titles[k]+' '+(notes[v] || '오류 '+v)).join(' · ');
             const commands = {1:'발표',2:'해제',3:'연장',6:'정정',7:'변경발표',8:'변경해제'};
             content.replaceChildren(text('strong','발표 '+stamp(data.issued)+' · 기준 '+stamp(data.effective)),
                 text('p',data.bulletin || '특보 현황 미수신'),
@@ -300,6 +321,7 @@ async function initialize() {
                 }
             }
         } catch {
+            byId('checks').textContent = '';
             warningData = null;
             byDistrict.clear();
             state.textContent = '수신 실패 · 지역별 확인 불가';
@@ -370,6 +392,7 @@ async function initialize() {
     byId('reset').onclick = closePartners;
     update();
     refreshWarnings();
+    if (partnerFirst) toggle.click();
     new ResizeObserver(() => {
         map.invalidateSize();
         if (!selected && entries.size) map.fitBounds(group.getBounds(), {padding:[22,22], maxZoom:11, animate:false});

@@ -39,12 +39,17 @@ def fetch(client, key, product, now):
     for page in range(1, 11):
         service.budget.reserve(product)
         response = client.get(BASE+product, params=dict(params, pageNo=page))
-        payload = response.json().get('response', {})
-        code = str(payload.get('header', {}).get('resultCode'))
+        try:
+            obj = response.json()
+        except ValueError:
+            raise Failure('http_'+str(response.status_code) if not response.is_success else 'format') from None
+        payload = obj.get('response', {})
+        header = obj.get('OpenAPI_ServiceResponse', {}).get('cmmMsgHeader', {})
+        code = str(header.get('returnReasonCode') or payload.get('header', {}).get('resultCode'))
         if code == '03' and page == 1 and response.is_success:
             return []
         if code not in ('00','0') or not response.is_success:
-            raise Failure('upstream')
+            raise Failure(code if re.fullmatch(r'\d{2}',code) else 'http_'+str(response.status_code))
         body = payload['body']
         total = int(body['totalCount'])
         if not total and page == 1:
@@ -159,17 +164,25 @@ def read_warnings(key):
         if time.monotonic() < _expiry:
             return _cache
         now = now_kst()
-        feeds = {}
+        feeds, checks = {}, {}
         with httpx.Client(timeout=5, follow_redirects=False) as client:
             for product in (STATUS,CODES,PRE):
                 try:
                     feeds[product] = fetch(client,key,product,now)
-                except (httpx.HTTPError, Failure, ValueError, KeyError, TypeError, AttributeError):
-                    continue
-        try:
-            result = assemble(feeds,now)
-        except (Failure, ValueError, KeyError, TypeError):
-            feeds.pop(CODES,None)
-            result = assemble(feeds,now)
+                    checks[product] = 'ok' if feeds[product] else 'empty'
+                except Failure as exc:
+                    checks[product] = exc.code
+                except httpx.HTTPError:
+                    checks[product] = 'network'
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    checks[product] = 'format'
+        for product in list(feeds):
+            try:
+                assemble({product:feeds[product]},now)
+            except (Failure, ValueError, KeyError, TypeError, AttributeError) as exc:
+                feeds.pop(product)
+                checks[product] = exc.code if isinstance(exc, Failure) else 'format'
+        result = assemble(feeds,now)
+        result['checks'] = checks
         _cache, _expiry = result, time.monotonic()+300
         return result
