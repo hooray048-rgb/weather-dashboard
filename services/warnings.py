@@ -29,14 +29,48 @@ def stamp(value):
     return datetime.strptime(str(value), '%Y%m%d%H%M').replace(tzinfo=KST)
 
 
+# Serialized by read_warnings. Cache only complete, closed KST days.
+_closed_days = {}
+
+
 def fetch(client, key, product, now):
+    if product != CODES:
+        return _pages(client, key, product, now, iter(range(10)))
+    # Bound each five-minute refresh to 30 requests (8640/day before restarts).
+    remaining = iter(range(30))
+    days = [(now-timedelta(days=i)).strftime('%Y%m%d') for i in range(7)]
+    for date in list(_closed_days):
+        if date not in days or _closed_days[date][0] <= time.monotonic():
+            del _closed_days[date]
+    result = []
+    deadline = time.monotonic()+30
+    for date in days:
+        if date in _closed_days:
+            rows = _closed_days[date][1]
+        else:
+            rows = _pages(client, key, product, now, remaining, date, deadline)
+            if any(str(r.get('tmFc',''))[:8] != date for r in rows):
+                raise Failure('wrong_day')
+            if date != days[0]:
+                _closed_days[date] = (time.monotonic()+3600, rows)
+        result.extend(rows)
+    return result
+
+
+def _pages(client, key, product, now, remaining, date=None, deadline=None):
     params = dict(serviceKey=key, dataType='JSON', numOfRows=1000)
     if product == PRE:
         params['stnId'] = 108
-    if product != STATUS:
+    if date:
+        params.update(fromTmFc=date,toTmFc=date)
+    elif product != STATUS:
         params.update(fromTmFc=(now-timedelta(days=6)).strftime('%Y%m%d'), toTmFc=now.strftime('%Y%m%d'))
     result = []
-    for page in range(1, 11):
+    expected = None
+    previous = None
+    for page, _ in enumerate(remaining, 1):
+        if deadline and time.monotonic() >= deadline:
+            raise Failure('time_limit')
         service.budget.reserve(product)
         response = client.get(BASE+product, params=dict(params, pageNo=page))
         try:
@@ -52,19 +86,27 @@ def fetch(client, key, product, now):
             raise Failure(code if re.fullmatch(r'\d{2}',code) else 'http_'+str(response.status_code))
         body = payload['body']
         total = int(body['totalCount'])
-        if not total and page == 1:
+        if int(body.get('pageNo',page)) != page:
+            raise Failure('wrong_page')
+        if expected is not None and total != expected:
+            raise Failure('count_changed')
+        expected = total
+        if not total and page == 1 and not (body.get('items') or {}).get('item'):
             return []
         items = body['items']['item']
         if isinstance(items, dict):
             items = [items]
         if not items or not isinstance(items, list) or not all(isinstance(i,dict) for i in items):
             raise Failure('invalid')
+        if items == previous:
+            raise Failure('repeat_page')
+        previous = items
         result.extend(items)
         if len(result) == total:
             return result
         if len(result) > total:
-            break
-    raise Failure('incomplete')
+            raise Failure('count_exceeded')
+    raise Failure('page_limit')
 
 
 def events(rows, now):

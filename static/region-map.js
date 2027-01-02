@@ -299,9 +299,12 @@ async function initialize() {
             byDistrict.clear();
             const stamp = t => t ? String(t).replace(/^(....)(..)(..)(..)(..)$/, '$1-$2-$3 $4:$5') : '미확인';
             state.textContent = (data.available ? '전국 현황 수신' : '지역별 확인 불가') +
-                ' · 조회 '+data.checked.slice(5,16).replace('T',' ')+' KST'+(data.missing.length?' · 자료 수신 실패':'');
+                ' · 조회 '+data.checked.slice(5,16).replace('T',' ')+' KST'+(data.missing.length?' · 일부 자료 수신 실패':'');
             const titles = {getPwnStatus:'현황',getPwnCd:'구역코드',getWthrPwn:'예비특보'};
-            const notes = {ok:'수신',empty:'자료 없음',network:'연결 실패',format:'형식 오류'};
+            const notes = {ok:'수신',empty:'자료 없음',network:'연결 실패',format:'형식 오류',
+                wrong_page:'페이지 번호 불일치',repeat_page:'페이지 중복',wrong_day:'조회 날짜 불일치',
+                count_changed:'조회 중 총건수 변경',count_exceeded:'총건수 초과',page_limit:'조회 페이지 한도 도달',
+                time_limit:'조회 시간 초과'};
             byId('checks').textContent = Object.entries(data.checks || {}).map(([k,v]) =>
                 titles[k]+' '+(notes[v] || '오류 '+v)).join(' · ');
             const commands = {1:'발표',2:'해제',3:'연장',6:'정정',7:'변경발표',8:'변경해제'};

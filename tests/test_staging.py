@@ -29,7 +29,10 @@ class StagingTests(unittest.TestCase):
         self.assertIn('운영 사용 금지',response.text)
         self.assertIn('data-partners-first',response.text)
         self.assertTrue(response.cache_control.no_store)
-        self.assertEqual(len(self.client.get('/api/partners',auth=self.auth).json),2)
+        from api.region_weather import GRIDS
+        partners = self.client.get('/api/partners',auth=self.auth).json
+        self.assertEqual(len(partners),4)
+        self.assertEqual(len({GRIDS[c] for c in partners[2]['codes']}),2)
 
     @patch('services.warnings._expiry',0)
     @patch('services.warnings._cache',None)

@@ -15,7 +15,7 @@ app.register_blueprint(region_bp)
 app.register_blueprint(warnings_bp)
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / 'static'
-EXAMPLES = partner_index(ROOT/'docs/partner_regions.example.csv', STATIC/'geo/regions.geojson')
+EXAMPLES = partner_index(ROOT/'docs/staging_regions.csv', STATIC/'geo/regions.geojson')
 
 
 @app.before_request
