@@ -60,7 +60,38 @@ def decode(response):
         raise Failure("invalid_response") from None
 
 
-async def request(client, key, product, grid, base, reserve):
+UPDATED_FIELDS = {'T1H', 'REH', 'UUU', 'VVV', 'VEC', 'WSD'}
+
+
+def validate_origin(row, product, grid, base, now):
+    if not isinstance(row, dict):
+        raise Failure("invalid_items")
+    if any(str(row.get(k)) != str(v) for k, v in zip(("nx", "ny"), grid)):
+        raise Failure("wrong_grid")
+    date = str(row.get("baseDate", ""))
+    hour = str(row.get("baseTime", "")).zfill(4)
+    if not re.fullmatch(r"[0-9]{12}", date + hour) or not str(row.get("baseTime", "")):
+        raise Failure("invalid_base_time")
+    try:
+        issued = datetime.strptime(date + hour, "%Y%m%d%H%M").replace(tzinfo=KST)
+    except ValueError:
+        raise Failure("invalid_base_time") from None
+    if issued == base:
+        return
+    if product != SHORT:
+        raise Failure("wrong_cycle")
+    # The guide identifies only temperature, humidity and wind as ten-minute updates.
+    field = row.get("category")
+    if (isinstance(field, str) and field in UPDATED_FIELDS
+            and base < issued < base + timedelta(hours=1)
+            and issued <= now and issued.minute % 10 == 0):
+        return
+    # Only normalized timestamps and known field codes may reach the UI.
+    name = field if isinstance(field, str) and field in UPDATED_FIELDS | {"SKY","PTY","LGT","RN1","POP"} else "other"
+    raise Failure(f"wrong_cycle:{name}:{issued:%m%d-%H%M}")
+
+
+async def request(client, key, product, grid, base, reserve, *, now=None):
     if not key:
         raise Failure("configuration")
     date, hour = base.strftime("%Y%m%d"), base.strftime("%H%M")
@@ -83,9 +114,7 @@ async def request(client, key, product, grid, base, reserve):
                     raise
             await asyncio.sleep(0.5)
         for row in rows:
-            if not isinstance(row, dict) or any(str(row.get(k, "")) != str(v) for k, v in
-                    (("baseDate", date), ("baseTime", hour), ("nx", grid[0]), ("ny", grid[1]))):
-                raise Failure("wrong_cycle_or_grid")
+            validate_origin(row, product, grid, base, now or datetime.now(KST))
         data.extend(rows)
         if len(data) == total:
             return data

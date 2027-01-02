@@ -88,7 +88,7 @@ class WeatherService:
                     until, code = self.cooldown.get(target, (now, None))
                     if now < until:
                         raise Failure(code)
-                rows = await request(client, key, product, grid, base, self.budget.reserve)
+                rows = await request(client, key, product, grid, base, self.budget.reserve, now=now)
                 validate(rows, product)
                 result = Snapshot(base, now_kst(), zlib.compress(json.dumps(rows).encode()))
                 with self.lock:
